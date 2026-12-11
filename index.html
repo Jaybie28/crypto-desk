@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto Desk: Position Size, Screener, News</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --dim:#8b93a7; --up:#22c55e; --down:#ef4444; --accent:#f5b301; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline; }
+  header h1 { font-size:18px; margin:0; } header span { color:var(--dim); }
+  main { display:grid; grid-template-columns:340px 1fr 360px; gap:16px; padding:16px; }
+  @media (max-width:1100px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; min-width:0; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  label { display:block; color:var(--dim); font-size:12px; margin-top:8px; }
+  input, select { width:100%; padding:7px 8px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:5px; font:inherit; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin:14px 0 0; }
+  dt { color:var(--dim); } dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+  .warn { margin-top:10px; padding:8px; border-radius:5px; background:#3b1d1d; color:#fca5a5; display:none; }
+  .tools { display:flex; gap:8px; margin-bottom:10px; } .tools input { flex:1; } .tools select { width:auto; }
+  .scroll { max-height:70vh; overflow:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th:nth-child(-n+2), td:nth-child(-n+2) { text-align:left; }
+  th { position:sticky; top:0; background:var(--panel); color:var(--dim); cursor:pointer; user-select:none; }
+  tbody tr { cursor:pointer; } tbody tr:hover, tbody tr.sel { background:#1f2430; }
+  td img { width:16px; height:16px; vertical-align:-3px; margin-right:6px; }
+  .up { color:var(--up); } .down { color:var(--down); } .dim { color:var(--dim); }
+  .news a { display:block; padding:9px 0; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }
+  .news a:hover b { color:var(--accent); } .news small { color:var(--dim); display:block; }
+  button { background:var(--accent); color:#111; border:0; border-radius:5px; padding:7px 10px; font:inherit; cursor:pointer; }
+  footer { color:var(--dim); font-size:12px; padding:0 20px 20px; }
+</style>
+</head>
+<body>
+<header><h1>Crypto Desk</h1><span>Position sizing · Screener · News</span></header>
+<main>
+  <section aria-labelledby="calc-h">
+    <h2 id="calc-h">Position size calculator</h2>
+    <form id="calc" oninput="calc()">
+      <label for="acct">Account balance (USD)</label><input id="acct" type="number" min="0" step="any" value="10000">
+      <div class="row">
+        <div><label for="risk">Risk per trade (%)</label><input id="risk" type="number" min="0" step="any" value="1"></div>
+        <div><label for="side">Side</label><select id="side"><option>Long</option><option>Short</option></select></div>
+      </div>
+      <div class="row">
+        <div><label for="entry">Entry price</label><input id="entry" type="number" min="0" step="any" value="100"></div>
+        <div><label for="stop">Stop loss</label><input id="stop" type="number" min="0" step="any" value="95"></div>
+      </div>
+      <div class="row">
+        <div><label for="target">Take profit</label><input id="target" type="number" min="0" step="any" value="115"></div>
+        <div><label for="lev">Leverage (x)</label><input id="lev" type="number" min="1" step="any" value="1"></div>
+      </div>
+      <label for="fee">Fee per side (%)</label><input id="fee" type="number" min="0" step="any" value="0.1">
+    </form>
+    <dl id="out"></dl>
+    <div id="warn" class="warn" role="alert"></div>
+  </section>
+
+  <section aria-labelledby="scr-h">
+    <h2 id="scr-h">Screener <span class="dim" id="scr-status"></span></h2>
+    <div class="tools">
+      <input id="q" placeholder="Search name or symbol" aria-label="Search coins" oninput="render()">
+      <select id="filter" aria-label="Filter" onchange="render()">
+        <option value="all">All top 250</option>
+        <option value="setup">Momentum: RSI&gt;50, Vol≥$10M, 2d ≥+10%</option>
+        <option value="gain">24h gainers &gt; 5%</option>
+        <option value="lose">24h losers &lt; -5%</option>
+        <option value="vol">Volume / MCap &gt; 10%</option>
+        <option value="watch">Watchlist ★</option>
+      </select>
+      <button onclick="loadCoins()">Refresh</button>
+    </div>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th data-k="watch" aria-label="Watchlist">★</th><th data-k="name">Coin</th><th data-k="current_price">Price</th>
+        <th data-k="price_change_percentage_1h_in_currency">1h</th><th data-k="price_change_percentage_24h_in_currency">24h</th>
+        <th data-k="price_change_percentage_7d_in_currency">7d</th><th data-k="market_cap">MCap</th><th data-k="total_volume">Volume</th>
+        <th data-k="rsi" title="Daily RSI 14 on completed candles">RSI 14</th><th data-k="min2" title="Yesterday / day before, close-to-close">Last 2d</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p class="dim">Click a row to load its price into the calculator and filter news. Click a header to sort.</p>
+  </section>
+
+  <section aria-labelledby="news-h" class="news">
+    <h2 id="news-h">Latest news <span class="dim" id="news-tag"></span></h2>
+    <div id="news">Loading…</div>
+  </section>
+</main>
+<footer>Data: CoinGecko (prices), Cointelegraph &amp; CoinDesk RSS via rss2json (news). For education only, not financial advice.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const usd = (n, d = 2) => n == null || !isFinite(n) ? "–" : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: d });
+const big = n => n == null ? "–" : n >= 1e9 ? "$" + (n / 1e9).toFixed(2) + "B" : "$" + (n / 1e6).toFixed(1) + "M";
+const pct = n => n == null ? '<span class="dim">–</span>' : `<span class="${n >= 0 ? "up" : "down"}">${n.toFixed(2)}%</span>`;
+const price = n => usd(n, n < 1 ? 6 : 2);
+
+// ---------- Calculator ----------
+function size({ acct, risk, entry, stop, target, lev, fee, long }) {
+  const riskUsd = acct * risk / 100;
+  const dist = Math.abs(entry - stop);
+  // fees on both sides eat into the risk budget, so size to (stop distance + round-trip fee per unit)
+  const units = riskUsd / (dist + entry * fee / 100 * 2);
+  const notional = units * entry;
+  const liq = lev > 1 ? (long ? entry * (1 - 1 / lev) : entry * (1 + 1 / lev)) : null; // shortcut: ignores maintenance margin, real liq is a bit closer
+  return {
+    riskUsd, units, notional, margin: notional / lev, liq,
+    rr: Math.abs(target - entry) / dist,
+    reward: units * Math.abs(target - entry) - notional * fee / 100 * 2,
+    badSide: long ? stop >= entry || target <= entry : stop <= entry || target >= entry,
+    stopPastLiq: liq != null && (long ? stop <= liq : stop >= liq),
+  };
+}
+// self-check: $10k, 1% risk, entry 100, stop 95, no fee -> 20 units, $2,000 notional, R:R 3
+(() => { const r = size({ acct: 1e4, risk: 1, entry: 100, stop: 95, target: 115, lev: 1, fee: 0, long: true });
+  console.assert(r.units === 20 && r.notional === 2000 && r.rr === 3, "size() self-check failed", r); })();
+
+function calc() {
+  const v = id => parseFloat($(id).value);
+  const inp = { acct: v("acct"), risk: v("risk"), entry: v("entry"), stop: v("stop"), target: v("target"), lev: Math.max(1, v("lev") || 1), fee: v("fee") || 0, long: $("side").value === "Long" };
+  const warn = [];
+  if (![inp.acct, inp.risk, inp.entry, inp.stop].every(n => n > 0) || inp.entry === inp.stop) {
+    $("out").innerHTML = ""; $("warn").style.display = "block"; $("warn").textContent = "Enter positive balance, risk, entry and a stop different from entry."; return;
+  }
+  const r = size(inp);
+  if (r.badSide) warn.push(`Stop/target are on the wrong side for a ${inp.long ? "long" : "short"}.`);
+  if (r.stopPastLiq) warn.push(`Stop is beyond the est. liquidation price (${price(r.liq)}). You'd be liquidated first: lower leverage.`);
+  if (r.margin > inp.acct) warn.push("Required margin exceeds account balance: raise leverage or reduce risk.");
+  if (inp.risk > 2) warn.push("Risking more than 2% per trade is aggressive.");
+  $("out").innerHTML = [
+    ["Amount at risk", usd(r.riskUsd)], ["Position size", r.units.toLocaleString("en-US", { maximumFractionDigits: 6 }) + " units"],
+    ["Position value", usd(r.notional)], ["Margin required", usd(r.margin)],
+    ["Est. liquidation", r.liq ? price(r.liq) : "n/a (1x)"],
+    ["Risk : reward", isFinite(r.rr) && v("target") > 0 ? "1 : " + r.rr.toFixed(2) : "–"],
+    ["Profit at target (net)", v("target") > 0 ? usd(r.reward) : "–"],
+    ["Breakeven win rate", isFinite(r.rr) && v("target") > 0 ? (100 / (1 + r.rr)).toFixed(1) + "%" : "–"],
+  ].map(([k, val]) => `<dt>${k}</dt><dd>${val}</dd>`).join("");
+  $("warn").style.display = warn.length ? "block" : "none";
+  $("warn").textContent = warn.join(" ");
+}
+
+// ---------- Screener ----------
+let coins = [], sortKey = "market_cap", sortDir = -1, selected = null;
+// storage can be blocked (private mode, sandboxed previews); watchlist then lives for the session only
+const store = { get: () => { try { return JSON.parse(localStorage.getItem("watch") || "[]"); } catch { return []; } },
+                set: v => { try { localStorage.setItem("watch", JSON.stringify(v)); } catch {} } };
+const watch = new Set(store.get());
+
+async function loadCoins() {
+  $("scr-status").textContent = "loading…";
+  try {
+    const r = await fetch("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&price_change_percentage=1h,24h,7d");
+    if (!r.ok) throw new Error(r.status === 429 ? "rate limited, wait a minute" : "HTTP " + r.status);
+    const old = new Map(coins.map(c => [c.id, c]));
+    coins = (await r.json()).map(c => { const o = old.get(c.id); return o ? { ...c, rsi: o.rsi, d1: o.d1, d2: o.d2, min2: o.min2 } : c; }); // keep last candle stats while rescanning
+    $("scr-status").textContent = "updated " + new Date().toLocaleTimeString();
+    render();
+    loadCandles();
+  } catch (e) { $("scr-status").textContent = "failed: " + e.message; }
+}
+
+// Wilder's RSI over closing prices
+function rsi(closes, n = 14) {
+  if (closes.length <= n) return null;
+  let g = 0, l = 0;
+  for (let i = 1; i <= n; i++) { const d = closes[i] - closes[i - 1]; d > 0 ? g += d : l -= d; }
+  g /= n; l /= n;
+  for (let i = n + 1; i < closes.length; i++) { const d = closes[i] - closes[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n; }
+  return l === 0 ? 100 : 100 - 100 / (1 + g / l);
+}
+// self-check: steady rise -> 100, steady fall -> 0, equal up/down swings -> 50
+console.assert(rsi([...Array(20).keys()]) === 100 && rsi([...Array(20).keys()].reverse()) === 0 &&
+  Math.abs(rsi(Array.from({ length: 41 }, (_, i) => i % 2)) - 50) < 2, "rsi() self-check failed");
+
+// Daily candles from Binance's public market-data mirror (free, no key, CORS on).
+// shortcut: matches coins by ticker + USDT, so coins not on Binance get no RSI and a rare ticker clash can mismatch; upgrade to a paid OHLC source keyed by coin id
+async function loadCandles() {
+  const list = coins, todo = list.filter(c => c.total_volume >= 1e7); // only coins that can pass the volume rule
+  let done = 0; const total = todo.length;
+  const worker = async () => {
+    while (todo.length && list === coins) { // a newer refresh replaced the list: stop this stale scan
+      const c = todo.shift();
+      try {
+        const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${c.symbol.toUpperCase()}USDT&interval=1d&limit=120`);
+        if (r.ok) {
+          const closes = (await r.json()).filter(k => k[6] < Date.now()).map(k => +k[4]); // drop today's unfinished candle
+          const n = closes.length;
+          if (n > 15) { c.rsi = rsi(closes); c.d1 = closes[n - 1] / closes[n - 2] - 1; c.d2 = closes[n - 2] / closes[n - 3] - 1; c.min2 = Math.min(c.d1, c.d2); }
+        }
+      } catch {}
+      if (++done % 5 === 0 || done === total) { if (list !== coins) return; $("scr-status").textContent = `updated ${new Date().toLocaleTimeString()} · candles ${done}/${total}`; render(); }
+    }
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+}
+const isSetup = c => c.total_volume >= 1e7 && c.rsi > 50 && c.d1 >= 0.10 && c.d2 >= 0.10;
+
+function render() {
+  const q = $("q").value.trim().toLowerCase(), f = $("filter").value;
+  const list = coins.filter(c =>
+    (!q || c.name.toLowerCase().includes(q) || c.symbol.includes(q)) &&
+    (f === "all" || (f === "setup" && isSetup(c)) || (f === "gain" && c.price_change_percentage_24h_in_currency > 5) || (f === "lose" && c.price_change_percentage_24h_in_currency < -5) ||
+     (f === "vol" && c.total_volume / c.market_cap > 0.1) || (f === "watch" && watch.has(c.id))));
+  const val = c => sortKey === "watch" ? +watch.has(c.id) : c[sortKey];
+  list.sort((a, b) => { const x = val(a), y = val(b); return (typeof x === "string" ? x.localeCompare(y) : (x ?? -Infinity) - (y ?? -Infinity)) * sortDir; });
+  $("rows").innerHTML = list.map(c => `<tr data-id="${c.id}" class="${c.id === selected ? "sel" : ""}">
+    <td><span role="button" aria-label="Toggle watchlist" data-star="${c.id}" style="color:${watch.has(c.id) ? "var(--accent)" : "var(--dim)"}">★</span></td>
+    <td><img src="${c.image}" alt="">${c.name} <span class="dim">${c.symbol.toUpperCase()}</span></td>
+    <td>${price(c.current_price)}</td><td>${pct(c.price_change_percentage_1h_in_currency)}</td>
+    <td>${pct(c.price_change_percentage_24h_in_currency)}</td><td>${pct(c.price_change_percentage_7d_in_currency)}</td>
+    <td>${big(c.market_cap)}</td><td>${big(c.total_volume)}</td>
+    <td>${c.rsi == null ? '<span class="dim">–</span>' : `<span class="${c.rsi > 50 ? "up" : "down"}">${c.rsi.toFixed(1)}</span>`}</td>
+    <td>${c.d1 == null ? '<span class="dim">–</span>' : pct(c.d1 * 100) + " / " + pct(c.d2 * 100)}</td></tr>`).join("")
+    || `<tr><td colspan="10" class="dim">${f === "setup" ? "No coins match the momentum setup right now." : "No matches."}</td></tr>`;
+}
+
+document.querySelector("thead").onclick = e => {
+  const k = e.target.dataset.k; if (!k) return;
+  sortDir = k === sortKey ? -sortDir : (k === "name" ? 1 : -1); sortKey = k; render();
+};
+$("rows").onclick = e => {
+  const star = e.target.dataset.star;
+  if (star) { watch.has(star) ? watch.delete(star) : watch.add(star); store.set([...watch]); return render(); }
+  const tr = e.target.closest("tr[data-id]"); if (!tr) return;
+  const c = coins.find(c => c.id === tr.dataset.id);
+  selected = selected === c.id ? null : c.id;
+  if (selected) { // load price and a default 5% stop / 15% target for the chosen side
+    const long = $("side").value === "Long", p = c.current_price, d = p < 1 ? 8 : 2;
+    $("entry").value = p; $("stop").value = (p * (long ? 0.95 : 1.05)).toFixed(d); $("target").value = (p * (long ? 1.15 : 0.85)).toFixed(d); calc();
+  }
+  render(); renderNews();
+};
+
+// ---------- News ----------
+let news = [];
+const FEEDS = ["https://cointelegraph.com/rss", "https://www.coindesk.com/arc/outboundfeeds/rss/"];
+async function loadNews() {
+  const res = await Promise.allSettled(FEEDS.map(u => fetch("https://api.rss2json.com/v1/api.json?rss_url=" + encodeURIComponent(u)).then(r => r.json())));
+  news = res.filter(r => r.status === "fulfilled" && r.value.status === "ok")
+    .flatMap(r => r.value.items.map(i => ({ ...i, src: r.value.feed.title.split(/[:.]/)[0] })))
+    .sort((a, b) => new Date(b.pubDate.replace(" ", "T") + "Z") - new Date(a.pubDate.replace(" ", "T") + "Z"));
+  renderNews();
+}
+function renderNews() {
+  const c = coins.find(c => c.id === selected);
+  const terms = c ? [c.name.toLowerCase(), c.symbol.toLowerCase()] : null;
+  const hit = i => { const t = (i.title + " " + (i.categories || []).join(" ")).toLowerCase(); return terms.some(w => new RegExp("\\b" + w.replace(/[^a-z0-9]/g, "") + "\\b").test(t)); };
+  const list = terms ? news.filter(hit) : news;
+  $("news-tag").textContent = c ? "· " + c.name : "";
+  const box = $("news"); box.textContent = "";
+  if (!news.length) { box.textContent = "News feed unavailable right now."; return; }
+  if (!list.length) { box.textContent = `No recent headlines mention ${c.name}.`; return; }
+  for (const i of list.slice(0, 30)) {
+    if (!/^https?:\/\//.test(i.link)) continue;
+    const a = document.createElement("a"); a.href = i.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+    const b = document.createElement("b"); b.textContent = i.title;
+    const s = document.createElement("small"); s.textContent = `${i.src} · ${new Date(i.pubDate.replace(" ", "T") + "Z").toLocaleString()}`;
+    a.append(b, s); box.append(a);
+  }
+}
+
+calc(); loadCoins(); loadNews();
+setInterval(loadCoins, 300000); // 5 min: a full candle scan can take 1-2 min on a slow connection setInterval(loadNews, 600000);
+</script>
+</body>
+</html>
