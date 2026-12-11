@@ -33,6 +33,9 @@
   .news a { display:block; padding:9px 0; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; }
   .news a:hover b { color:var(--accent); } .news small { color:var(--dim); display:block; }
   button { background:var(--accent); color:#111; border:0; border-radius:5px; padding:7px 10px; font:inherit; cursor:pointer; }
+  .chart-head { display:flex; gap:8px; align-items:center; margin-bottom:8px; } .chart-head b { flex:1; } .chart-head select { width:auto; }
+  .chart-wrap { position:relative; height:340px; margin-bottom:14px; } #chart { position:absolute; inset:0; }
+  #chart-msg { position:absolute; inset:0; display:none; place-items:center; color:var(--dim); text-align:center; padding:20px; }
   footer { color:var(--dim); font-size:12px; padding:0 20px 20px; }
 </style>
 </head>
@@ -62,6 +65,14 @@
   </section>
 
   <section aria-labelledby="scr-h">
+    <div class="chart-head">
+      <b id="chart-title">Chart</b>
+      <label class="dim" style="margin:0"><input type="checkbox" id="show-lines" checked onchange="drawLines()" style="width:auto"> Trade levels</label>
+      <select id="tf" aria-label="Candle interval" onchange="loadChart()">
+        <option value="1h">1h</option><option value="4h">4h</option><option value="1d" selected>1D</option><option value="1w">1W</option>
+      </select>
+    </div>
+    <div class="chart-wrap"><div id="chart"></div><div id="chart-msg" role="status"></div></div>
     <h2 id="scr-h">Screener <span class="dim" id="scr-status"></span></h2>
     <div class="tools">
       <input id="q" placeholder="Search name or symbol" aria-label="Search coins" oninput="render()">
@@ -92,8 +103,9 @@
     <div id="news">Loading…</div>
   </section>
 </main>
-<footer>Data: CoinGecko (prices), Cointelegraph &amp; CoinDesk RSS via rss2json (news). For education only, not financial advice.</footer>
+<footer>Data: CoinGecko (prices), Binance (candles, RSI), charts by TradingView Lightweight Charts, Cointelegraph &amp; CoinDesk RSS via rss2json (news). For education only, not financial advice.</footer>
 
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const usd = (n, d = 2) => n == null || !isFinite(n) ? "–" : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: d });
@@ -143,6 +155,56 @@ function calc() {
   ].map(([k, val]) => `<dt>${k}</dt><dd>${val}</dd>`).join("");
   $("warn").style.display = warn.length ? "block" : "none";
   $("warn").textContent = warn.join(" ");
+  drawLines();
+}
+
+// ---------- Candlestick chart ----------
+let chart, candleS, volS, chartCoin = null, chartReq = 0, levelLines = [];
+if (window.LightweightCharts) {
+  chart = LightweightCharts.createChart($("chart"), {
+    autoSize: true,
+    layout: { background: { color: "#171a21" }, textColor: "#8b93a7" },
+    grid: { vertLines: { color: "#20242d" }, horzLines: { color: "#20242d" } },
+    rightPriceScale: { borderColor: "#262b36" }, timeScale: { borderColor: "#262b36", timeVisible: true },
+  });
+  candleS = chart.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444" });
+  volS = chart.addHistogramSeries({ priceScaleId: "", priceFormat: { type: "volume" } });
+  volS.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } }); // volume in the bottom 20%
+}
+function chartMsg(t) { $("chart-msg").textContent = t; $("chart-msg").style.display = t ? "grid" : "none"; }
+
+async function loadChart() {
+  if (!chart) return chartMsg("Chart library failed to load. Check your connection and reload.");
+  const c = coins.find(x => x.id === selected) || coins.find(x => x.id === "bitcoin");
+  if (!c) return;
+  chartCoin = c; const req = ++chartReq, tf = $("tf").value;
+  $("chart-title").textContent = `${c.name} (${c.symbol.toUpperCase()}/USDT) · ${$("tf").selectedOptions[0].text}`;
+  chartMsg("Loading candles…");
+  try {
+    const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${c.symbol.toUpperCase()}USDT&interval=${tf}&limit=300`);
+    if (req !== chartReq) return; // a newer click won
+    if (!r.ok) { candleS.setData([]); volS.setData([]); return chartMsg(`${c.name} has no USDT market on Binance, so no chart is available.`); }
+    const k = await r.json();
+    if (req !== chartReq) return;
+    candleS.setData(k.map(x => ({ time: x[0] / 1000, open: +x[1], high: +x[2], low: +x[3], close: +x[4] })));
+    volS.setData(k.map(x => ({ time: x[0] / 1000, value: +x[7], color: +x[4] >= +x[1] ? "#22c55e55" : "#ef444455" }))); // quote volume in USDT
+    const p = +k.at(-1)?.[4]; candleS.applyOptions({ priceFormat: { type: "price", precision: p < 1 ? 6 : 2, minMove: p < 1 ? 1e-6 : 0.01 } });
+    chart.timeScale().fitContent(); chartMsg(""); drawLines();
+  } catch { // Binance's "unknown symbol" reply has no CORS header, so it surfaces here like a network error
+    if (req !== chartReq) return; candleS.setData([]); volS.setData([]);
+    chartMsg(`No chart for ${c.name}: it isn't listed against USDT on Binance, or the connection dropped. Try another coin or reload.`);
+  }
+}
+
+// entry / stop / target from the calculator, only on the coin whose price was loaded into it
+function drawLines() {
+  if (!candleS) return;
+  levelLines.forEach(l => candleS.removePriceLine(l)); levelLines = [];
+  if (!$("show-lines").checked || !chartCoin || chartCoin.id !== selected) return;
+  [["entry", "Entry", "#f5b301"], ["stop", "Stop", "#ef4444"], ["target", "Target", "#22c55e"]].forEach(([id, title, color]) => {
+    const price = parseFloat($(id).value);
+    if (price > 0) levelLines.push(candleS.createPriceLine({ price, color, title, lineWidth: 1, lineStyle: 2 }));
+  });
 }
 
 // ---------- Screener ----------
@@ -161,6 +223,7 @@ async function loadCoins() {
     coins = (await r.json()).map(c => { const o = old.get(c.id); return o ? { ...c, rsi: o.rsi, d1: o.d1, d2: o.d2, min2: o.min2 } : c; }); // keep last candle stats while rescanning
     $("scr-status").textContent = "updated " + new Date().toLocaleTimeString();
     render();
+    if (!chartCoin) loadChart();
     loadCandles();
   } catch (e) { $("scr-status").textContent = "failed: " + e.message; }
 }
@@ -234,7 +297,7 @@ $("rows").onclick = e => {
     const long = $("side").value === "Long", p = c.current_price, d = p < 1 ? 8 : 2;
     $("entry").value = p; $("stop").value = (p * (long ? 0.95 : 1.05)).toFixed(d); $("target").value = (p * (long ? 1.15 : 0.85)).toFixed(d); calc();
   }
-  render(); renderNews();
+  render(); renderNews(); loadChart();
 };
 
 // ---------- News ----------
