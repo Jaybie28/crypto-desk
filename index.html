@@ -45,7 +45,19 @@
   /* chart view */
   .bar { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin-bottom:12px; }
   .bar label { margin:0; } .bar select { width:auto; }
-  #coin-pick { max-width:240px; }
+  #coin-pick { width:240px; max-width:100%; }
+  #coin-err { color:var(--down); font-size:12px; padding-bottom:9px; }
+  .ind { position:relative; }
+  .ind summary { list-style:none; cursor:pointer; padding:7px 12px; border:1px solid var(--line); border-radius:5px; background:var(--bg); }
+  .ind summary::-webkit-details-marker { display:none; }
+  .ind summary::after { content:" ▾"; color:var(--dim); }
+  .ind .menu { position:absolute; z-index:20; top:calc(100% + 4px); left:0; min-width:220px; padding:6px; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 24px #0008; }
+  .ind .menu label { display:flex; gap:8px; align-items:center; margin:0; padding:7px 6px; border-radius:4px; color:var(--text); font-size:13px; cursor:pointer; }
+  .ind .menu label:hover { background:#1f2430; }
+  .ind .menu small { display:block; color:var(--dim); padding:6px 6px 2px; }
+  .sw { width:12px; height:3px; border-radius:2px; flex:none; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 10px; font-size:12px; color:var(--dim); }
+  .legend span { display:inline-flex; align-items:center; gap:4px; }
   #coin-quote { font-variant-numeric:tabular-nums; padding-bottom:7px; }
   .panes { display:grid; gap:10px; height:calc(100vh - 110px); min-height:460px; grid-template-columns:1fr; grid-auto-rows:minmax(0,1fr); }
   .panes[data-n="2"], .panes[data-n="3"], .panes[data-n="4"] { grid-template-columns:1fr 1fr; }
@@ -90,8 +102,11 @@
   <div>
     <section class="view" data-view="chart" aria-label="Chart">
       <div class="bar">
-        <label>Coin <select id="coin-pick" aria-label="Coin to chart"><option>Loading…</option></select></label>
+        <label>Coin <input id="coin-pick" list="coin-list" placeholder="Type a coin name or symbol" autocomplete="off" spellcheck="false" aria-label="Search coin to chart"></label>
+        <datalist id="coin-list"></datalist>
+        <span id="coin-err" role="alert"></span>
         <span id="coin-quote"></span>
+        <details class="ind" id="ind"><summary>Indicators</summary><div class="menu" id="ind-menu"></div></details>
         <label>Layout <select id="layout" aria-label="Number of charts">
           <option value="1">1 chart</option><option value="2">2 charts</option><option value="3">3 charts</option><option value="4">4 charts</option>
         </select></label>
@@ -241,10 +256,10 @@ let chartCoin = null;
 const LW = window.LightweightCharts;
 const panes = layout.tfs.map((tf, i) => {
   const el = document.createElement("div"); el.className = "pane";
-  el.innerHTML = `<div class="pane-head"><select aria-label="Chart ${i + 1} interval">${TFS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select><span class="dim"></span></div>
+  el.innerHTML = `<div class="pane-head"><select aria-label="Chart ${i + 1} interval">${TFS.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select><span class="dim"></span><span class="legend"></span></div>
     <div class="pane-body"><div class="cv"></div><div class="msg" role="status"></div></div>`;
   $("panes").append(el);
-  const p = { el, sel: el.querySelector("select"), info: el.querySelector(".pane-head span"), msgEl: el.querySelector(".msg"), req: 0, lines: [] };
+  const p = { el, sel: el.querySelector("select"), info: el.querySelector(".pane-head span"), legend: el.querySelector(".legend"), msgEl: el.querySelector(".msg"), req: 0, lines: [], bars: [], indS: [] };
   p.sel.value = tf;
   p.sel.onchange = () => { layout.tfs[i] = p.sel.value; store.set("chartLayout", layout); loadPane(p); };
   if (LW) {
@@ -271,7 +286,7 @@ applyLayout();
 function loadChart() {
   chartCoin = coins.find(x => x.id === selected) || coins.find(x => x.id === "bitcoin");
   if (!chartCoin) return;
-  $("coin-pick").value = chartCoin.id;
+  if (document.activeElement !== $("coin-pick")) $("coin-pick").value = coinLabel(chartCoin);
   $("coin-quote").innerHTML = `<b>${price(chartCoin.current_price)}</b> ${pct(chartCoin.price_change_percentage_24h_in_currency)} <span class="dim">24h</span>`;
   visiblePanes().forEach(loadPane);
 }
@@ -287,14 +302,62 @@ async function loadPane(p) {
     if (!r.ok) throw new Error();
     const k = await r.json();
     if (req !== p.req) return; // a newer coin or interval won
-    p.c.setData(k.map(x => ({ time: x[0] / 1000, open: +x[1], high: +x[2], low: +x[3], close: +x[4] })));
+    p.bars = k.map(x => ({ time: x[0] / 1000, open: +x[1], high: +x[2], low: +x[3], close: +x[4] }));
+    p.c.setData(p.bars);
     p.v.setData(k.map(x => ({ time: x[0] / 1000, value: +x[7], color: +x[4] >= +x[1] ? "#22c55e55" : "#ef444455" }))); // quote volume in USDT
     const last = +k.at(-1)?.[4]; p.c.applyOptions({ priceFormat: { type: "price", precision: last < 1 ? 6 : 2, minMove: last < 1 ? 1e-6 : 0.01 } });
-    p.chart.timeScale().fitContent(); msg(p, ""); drawLines();
+    applyIndicators(p); p.chart.timeScale().fitContent(); msg(p, ""); drawLines();
   } catch { // Binance's "unknown symbol" reply has no CORS header, so it surfaces here like a network error
-    if (req !== p.req) return; p.c.setData([]); p.v.setData([]);
+    if (req !== p.req) return; p.bars = []; p.c.setData([]); p.v.setData([]); applyIndicators(p);
     msg(p, `No chart for ${c.name}: it isn't listed against USDT on Binance, or the connection dropped. Try another coin or reload.`);
   }
+}
+
+// ---------- Indicators (same set on every chart, remembered) ----------
+const IND = [
+  ["ema20", "EMA 20", "#f5b301", "Overlays"], ["ema50", "EMA 50", "#60a5fa"], ["sma200", "SMA 200", "#e879f9"],
+  ["bb", "Bollinger Bands 20, 2", "#94a3b8"], ["vol", "Volume", "#64748b"],
+  ["rsi", "RSI 14", "#a78bfa", "Oscillators (bottom panel)"], ["macd", "MACD 12, 26, 9", "#38bdf8"],
+];
+const indOn = new Set(store.get("indicators", ["ema20", "ema50", "vol"]));
+$("ind-menu").innerHTML = IND.map(([id, label, color, group]) => (group ? `<small>${group}</small>` : "") +
+  `<label><input type="checkbox" value="${id}" ${indOn.has(id) ? "checked" : ""}><i class="sw" style="background:${color}"></i>${label}</label>`).join("");
+$("ind-menu").onchange = e => {
+  e.target.checked ? indOn.add(e.target.value) : indOn.delete(e.target.value);
+  store.set("indicators", [...indOn]); panes.forEach(applyIndicators);
+};
+document.addEventListener("click", e => { if (!$("ind").contains(e.target)) $("ind").open = false; });
+
+function applyIndicators(p) {
+  if (!p.chart) return;
+  p.indS.forEach(s => p.chart.removeSeries(s)); p.indS = [];
+  const bars = p.bars, closes = bars.map(b => b.close), color = id => IND.find(x => x[0] === id)[2];
+  const pts = vals => vals.map((v, i) => v == null ? null : { time: bars[i].time, value: v }).filter(Boolean);
+  const line = (vals, c, o = {}) => { const s = p.chart.addLineSeries({ color: c, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o }); s.setData(pts(vals)); p.indS.push(s); return s; };
+
+  // stack the bottom panels: each oscillator gets 22% of the height, volume sits just above them
+  const osc = ["rsi", "macd"].filter(id => indOn.has(id)), H = 0.22, oscTotal = osc.length * H;
+  p.c.priceScale().applyOptions({ scaleMargins: { top: 0.05, bottom: oscTotal + (indOn.has("vol") ? 0.12 : 0.03) } });
+  p.v.applyOptions({ visible: indOn.has("vol") });
+  p.v.priceScale().applyOptions({ scaleMargins: { top: 1 - oscTotal - 0.15, bottom: oscTotal } });
+  const slot = (id, s) => { const j = osc.indexOf(id); s.priceScale().applyOptions({ scaleMargins: { top: 1 - oscTotal + j * H + 0.03, bottom: oscTotal - (j + 1) * H }, borderVisible: false }); };
+
+  if (indOn.has("ema20")) line(ema(closes, 20), color("ema20"));
+  if (indOn.has("ema50")) line(ema(closes, 50), color("ema50"));
+  if (indOn.has("sma200")) line(sma(closes, 200), color("sma200"), { lineWidth: 2 });
+  if (indOn.has("bb")) { const b = bollinger(closes); line(b.up, color("bb")); line(b.lo, color("bb")); line(b.mid, color("bb"), { lineStyle: 2 }); }
+  if (indOn.has("rsi")) {
+    const s = line(rsiSeries(closes), color("rsi"), { priceScaleId: "rsi", lastValueVisible: true });
+    slot("rsi", s); s.createPriceLine({ price: 70, color: "#ef444488", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+    s.createPriceLine({ price: 30, color: "#22c55e88", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+  }
+  if (indOn.has("macd")) {
+    const m = macd(closes), h = p.chart.addHistogramSeries({ priceScaleId: "macd", priceLineVisible: false, lastValueVisible: false });
+    h.setData(m.hist.map((v, i) => v == null ? null : { time: bars[i].time, value: v, color: v >= 0 ? "#22c55e88" : "#ef444488" }).filter(Boolean));
+    p.indS.push(h); slot("macd", h);
+    line(m.line, color("macd"), { priceScaleId: "macd" }); line(m.signal, "#f97316", { priceScaleId: "macd" });
+  }
+  p.legend.innerHTML = IND.filter(([id]) => indOn.has(id) && id !== "vol").map(([, label, c]) => `<span><i class="sw" style="background:${c}"></i>${label}</span>`).join("");
 }
 
 // entry / stop / target from the calculator, only on the coin whose price was loaded into it
@@ -325,7 +388,22 @@ function selectCoin(id) {
     : "No coin selected. Pick one in the Screener or Chart.";
   calc(); render(); renderNews(); loadChart();
 }
-$("coin-pick").onchange = () => selectCoin($("coin-pick").value);
+// ---------- Coin search box (chart tab) ----------
+const coinLabel = c => `${c.name} (${c.symbol.toUpperCase()})`;
+function findCoin(text) { // exact label/symbol/name first, then starts-with, then contains; list is market-cap ordered so the biggest wins
+  const t = text.trim().toLowerCase(); if (!t) return null;
+  return coins.find(c => coinLabel(c).toLowerCase() === t || c.symbol === t || c.name.toLowerCase() === t)
+    || coins.find(c => c.name.toLowerCase().startsWith(t) || c.symbol.startsWith(t))
+    || coins.find(c => c.name.toLowerCase().includes(t));
+}
+$("coin-pick").onfocus = () => $("coin-pick").select(); // typing replaces the current coin
+$("coin-pick").onchange = () => {
+  const c = findCoin($("coin-pick").value);
+  $("coin-err").textContent = c || !$("coin-pick").value.trim() ? "" : `No coin matches "${$("coin-pick").value.trim()}" in the top 250.`;
+  if (c) { $("coin-pick").value = coinLabel(c); $("coin-pick").blur(); selectCoin(c.id); }
+  else if (chartCoin) $("coin-pick").value = coinLabel(chartCoin);
+};
+$("coin-pick").onkeydown = e => { if (e.key === "Escape" && chartCoin) { $("coin-pick").value = coinLabel(chartCoin); $("coin-pick").blur(); } };
 
 // ---------- Screener ----------
 let coins = [], sortKey = "market_cap", sortDir = -1;
@@ -339,26 +417,53 @@ async function loadCoins() {
     const old = new Map(coins.map(c => [c.id, c]));
     coins = (await r.json()).map(c => { const o = old.get(c.id); return o ? { ...c, rsi: o.rsi, d1: o.d1, d2: o.d2, min2: o.min2 } : c; }); // keep last candle stats while rescanning
     $("scr-status").textContent = "updated " + new Date().toLocaleTimeString();
-    $("coin-pick").innerHTML = coins.map(c => `<option value="${c.id}">${c.name} (${c.symbol.toUpperCase()})</option>`).join("");
-    if (chartCoin) $("coin-pick").value = chartCoin.id;
+    const dl = $("coin-list"); dl.textContent = ""; // option values set as properties, so API text never becomes markup
+    for (const c of coins) { const o = document.createElement("option"); o.value = coinLabel(c); dl.append(o); }
     render();
     if (!chartCoin) loadChart();
     loadCandles();
   } catch (e) { $("scr-status").textContent = "failed: " + e.message; }
 }
 
-// Wilder's RSI over closing prices
-function rsi(closes, n = 14) {
-  if (closes.length <= n) return null;
+// ---------- Indicator maths: each returns an array aligned to the input, null during warm-up ----------
+// Wilder's RSI
+function rsiSeries(a, n = 14) {
+  const out = a.map(() => null);
+  if (a.length <= n) return out;
   let g = 0, l = 0;
-  for (let i = 1; i <= n; i++) { const d = closes[i] - closes[i - 1]; d > 0 ? g += d : l -= d; }
+  for (let i = 1; i <= n; i++) { const d = a[i] - a[i - 1]; d > 0 ? g += d : l -= d; }
   g /= n; l /= n;
-  for (let i = n + 1; i < closes.length; i++) { const d = closes[i] - closes[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n; }
-  return l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  const val = () => l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  out[n] = val();
+  for (let i = n + 1; i < a.length; i++) { const d = a[i] - a[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n; out[i] = val(); }
+  return out;
 }
-// self-check: steady rise -> 100, steady fall -> 0, equal up/down swings -> 50
-console.assert(rsi([...Array(20).keys()]) === 100 && rsi([...Array(20).keys()].reverse()) === 0 &&
-  Math.abs(rsi(Array.from({ length: 41 }, (_, i) => i % 2)) - 50) < 2, "rsi() self-check failed");
+const rsi = (a, n = 14) => rsiSeries(a, n).at(-1) ?? null;
+function sma(a, n) {
+  let s = 0; return a.map((v, i) => { s += v; if (i >= n) s -= a[i - n]; return i >= n - 1 ? s / n : null; });
+}
+function ema(a, n) { // skips leading nulls so it can run on another indicator's output (MACD signal)
+  const out = a.map(() => null), s = a.findIndex(v => v != null), k = 2 / (n + 1);
+  if (s < 0 || a.length - s < n) return out;
+  let e = a.slice(s, s + n).reduce((x, y) => x + y) / n; out[s + n - 1] = e;
+  for (let i = s + n; i < a.length; i++) out[i] = e = a[i] * k + e * (1 - k);
+  return out;
+}
+function bollinger(a, n = 20, m = 2) {
+  const mid = sma(a, n);
+  const sd = mid.map((avg, i) => avg == null ? null : Math.sqrt(a.slice(i - n + 1, i + 1).reduce((s, v) => s + (v - avg) ** 2, 0) / n));
+  return { mid, up: mid.map((v, i) => v == null ? null : v + m * sd[i]), lo: mid.map((v, i) => v == null ? null : v - m * sd[i]) };
+}
+function macd(a, f = 12, s = 26, sig = 9) {
+  const ef = ema(a, f), es = ema(a, s), line = a.map((_, i) => ef[i] == null || es[i] == null ? null : ef[i] - es[i]);
+  const signal = ema(line, sig);
+  return { line, signal, hist: line.map((v, i) => v == null || signal[i] == null ? null : v - signal[i]) };
+}
+// self-checks: RSI rise/fall/flat-swing -> 100/0/~50; SMA of 1..5 = 3; EMA and bands of a constant = the constant; MACD of a constant = 0
+{ const up = [...Array(20).keys()], flat = Array(40).fill(7), bb = bollinger(flat);
+  console.assert(rsi(up) === 100 && rsi([...up].reverse()) === 0 && Math.abs(rsi(Array.from({ length: 41 }, (_, i) => i % 2)) - 50) < 2 &&
+    sma([1, 2, 3, 4, 5], 5)[4] === 3 && sma([1, 2, 3], 5)[2] === null && ema(flat, 10).at(-1) === 7 &&
+    bb.up.at(-1) === 7 && bb.lo.at(-1) === 7 && macd(flat).hist.at(-1) === 0, "indicator self-check failed"); }
 
 // Daily candles from Binance's public market-data mirror (free, no key, CORS on).
 // shortcut: matches coins by ticker + USDT, so coins not on Binance get no RSI and a rare ticker clash can mismatch; upgrade to a paid OHLC source keyed by coin id
